@@ -9,12 +9,9 @@ terraform {
 }
 
 provider "aws" {
-  region = var.aws_region
+  region              = "us-east-1"
+  allowed_account_ids = [var.aws_account_id]
   default_tags {
-    tags = {
-      Project     = var.name
-      Environment = var.environment
-      ManagedBy   = "Terraform"
-    }
+    tags = { Project = var.name, ManagedBy = "Terraform" }
   }
 }

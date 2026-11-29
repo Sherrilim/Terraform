@@ -1,70 +1,34 @@
 locals {
-  subnets = { for az, config in var.subnets : az => merge(config, {
-    nlb = var.enable_nlb ? config.nlb : null
-  }) }
-  azs            = keys(local.subnets)
-  nlb_subnets    = { for az, config in local.subnets : az => module.vpc.subnet_ids[az].nlb if config.nlb != null }
-  alb_subnets    = { for az in local.azs : az => module.vpc.subnet_ids[az].alb }
-  app_subnets    = { for az in local.azs : az => module.vpc.subnet_ids[az].app }
-  nat_subnets    = { for az, config in var.subnets : az => module.vpc.subnet_ids[az].nat if config.nat != null }
-  firewall_subnets = { for az in local.azs : az => module.vpc.subnet_ids[az].firewall }
+  workload     = var.oidc == null ? {} : { enabled = var.oidc }
+  callback_url = "${aws_apigatewayv2_api.web.api_endpoint}/oauth2/callback"
+  proxy_port   = 4180
+  lab_role_arn = "arn:aws:iam::${var.aws_account_id}:role/LabRole"
 }
 
-module "vpc" {
-  source  = "./modules/vpc"
-  name    = var.name
-  cidr    = var.vpc_cidr
-  subnets = local.subnets
+resource "terraform_data" "configuration" {
+  lifecycle {
+    precondition {
+      condition     = var.oidc != null || var.desired_count == 0
+      error_message = "Configure OIDC before starting ECS tasks."
+    }
+    precondition {
+      condition = var.oidc == null ? true : (
+        split(":", var.oidc.secret_arn)[4] == var.aws_account_id && var.oidc.proxy_image_tag != var.app_image_tag
+      )
+      error_message = "The secret must be in the lab account, and the app and proxy image tags must differ."
+    }
+  }
 }
 
-module "nat" {
-  source     = "./modules/nat"
-  name       = var.name
-  subnet_ids = local.nat_subnets
-  depends_on = [module.vpc]
+resource "aws_apigatewayv2_api" "web" {
+  name          = var.name
+  protocol_type = "HTTP"
 }
 
-module "firewall" {
-  source             = "./modules/network-firewall"
-  name               = var.name
-  vpc_id             = module.vpc.vpc_id
-  subnet_ids         = local.firewall_subnets
-  allowed_tcp_ports  = toset([80, 443])
-  log_retention_days = var.log_retention_days
-}
-
-module "routing" {
-  source                = "./modules/routing"
-  name                  = var.name
-  vpc_id                = module.vpc.vpc_id
-  igw_id                = module.vpc.igw_id
-  subnets               = local.subnets
-  enable_nlb            = var.enable_nlb
-  subnet_ids            = module.vpc.subnet_ids
-  nat_ids               = module.nat.nat_ids
-  firewall_endpoint_ids = module.firewall.endpoint_ids
-}
-
-module "security" {
-  source           = "./modules/security-groups"
-  name             = var.name
-  vpc_id           = module.vpc.vpc_id
-  container_port   = var.container_port
-  ingress_cidrs    = var.allowed_ingress_cidrs
-  egress_tcp_ports = var.egress_tcp_ports
-  enable_nlb       = var.enable_nlb
-}
-
-module "endpoints" {
-  source                      = "./modules/endpoints"
-  name                        = var.name
-  region                      = var.aws_region
-  vpc_id                      = module.vpc.vpc_id
-  subnet_ids                  = local.app_subnets
-  app_route_table_ids         = module.routing.app_route_table_ids
-  security_group_id           = module.security.endpoints_id
-  enable_cognito_api_endpoint = var.enable_cognito_api_endpoint
-  depends_on                  = [module.routing, module.security]
+resource "aws_apigatewayv2_stage" "default" {
+  api_id      = aws_apigatewayv2_api.web.id
+  name        = "$default"
+  auto_deploy = true
 }
 
 module "ecr" {
@@ -72,65 +36,28 @@ module "ecr" {
   name   = var.name
 }
 
-module "cognito" {
-  source        = "./modules/cognito"
-  name          = var.name
-  app_domain    = var.app_domain
-  domain_prefix = var.cognito_domain_prefix
-}
-
-module "alb" {
-  source                = "./modules/alb"
-  name                  = var.name
-  vpc_id                = module.vpc.vpc_id
-  subnet_ids            = local.alb_subnets
-  security_group_id     = module.security.alb_id
-  container_port        = var.container_port
-  health_check_path     = var.health_check_path
-  certificate_arn       = var.certificate_arn
-  internal              = var.enable_nlb
-  cognito_user_pool_arn = module.cognito.user_pool_arn
-  cognito_client_id     = module.cognito.client_id
-  cognito_domain        = module.cognito.domain
-  depends_on            = [module.routing, module.security]
-}
-
-module "nlb" {
-  count             = var.enable_nlb ? 1 : 0
-  source            = "./modules/nlb"
-  name              = var.name
-  vpc_id            = module.vpc.vpc_id
-  subnet_ids        = local.nlb_subnets
-  security_group_id = module.security.nlb_id
-  alb_arn           = module.alb.arn
-  depends_on        = [module.alb, module.routing, module.security]
-}
-
-module "ecs" {
-  source             = "./modules/ecs"
+resource "aws_apigatewayv2_vpc_link" "web" {
+  for_each           = local.workload
   name               = var.name
-  region             = var.aws_region
-  subnet_ids         = local.app_subnets
-  security_group_id  = module.security.app_id
-  target_group_arn   = module.alb.target_group_arn
-  container_port     = var.container_port
-  repository_url     = module.ecr.repository_url
-  repository_arn     = module.ecr.repository_arn
-  image_tag          = var.image_tag
-  desired_count      = var.desired_count
-  log_retention_days = var.log_retention_days
-  depends_on         = [module.alb, module.endpoints]
+  subnet_ids         = values(local.alb_subnets)
+  security_group_ids = [aws_security_group.web["link"].id]
 }
 
-resource "terraform_data" "network_configuration" {
-  lifecycle {
-    precondition {
-      condition     = !var.enable_nlb || alltrue([for az, config in var.subnets : config.nlb != null])
-      error_message = "When enable_nlb is true, every ALB AZ must define a dedicated NLB subnet CIDR."
-    }
-    precondition {
-      condition     = split(":", var.certificate_arn)[3] == var.aws_region
-      error_message = "ACM certificate region must match aws_region."
-    }
-  }
+resource "aws_apigatewayv2_integration" "web" {
+  for_each               = local.workload
+  api_id                 = aws_apigatewayv2_api.web.id
+  integration_type       = "HTTP_PROXY"
+  integration_method     = "ANY"
+  integration_uri        = aws_lb_listener.web[each.key].arn
+  connection_type        = "VPC_LINK"
+  connection_id          = aws_apigatewayv2_vpc_link.web[each.key].id
+  payload_format_version = "1.0"
+  request_parameters     = { "overwrite:path" = "$request.path" }
+}
+
+resource "aws_apigatewayv2_route" "web" {
+  for_each  = local.workload
+  api_id    = aws_apigatewayv2_api.web.id
+  route_key = "$default"
+  target    = "integrations/${aws_apigatewayv2_integration.web[each.key].id}"
 }

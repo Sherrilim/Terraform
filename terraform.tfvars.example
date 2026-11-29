@@ -1,24 +1,15 @@
-aws_region  = "ap-southeast-1"
-name        = "webapp"
-environment = "dev"
+# Copy to terraform.tfvars and use the exact authorized lab account from STS.
+aws_account_id = "REPLACE_WITH_LAB_ACCOUNT_ID"
+name           = "sherri-lab"
+container_port = 8080
+app_image_tag  = "app-v1"
+desired_count  = 0
 
-# Replace domain, certificate ARN and Cognito prefix before applying.
-# Certificate must already be ISSUED in this region.
-certificate_arn       = "arn:aws:acm:ap-southeast-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
-enable_nlb            = true
-app_domain            = "app.example.com"
-cognito_domain_prefix = "replace-with-unique-prefix"
-
-container_port              = 8080
-health_check_path           = "/"
-image_tag                   = "v1"
-desired_count               = 0
-# After pushing the image, change desired_count to 2 and apply again.
-enable_cognito_api_endpoint = true
-allowed_ingress_cidrs       = ["0.0.0.0/0"]
-# ECS security-group egress only; does not change ingress firewall policy.
-egress_tcp_ports            = [80, 443]
-log_retention_days          = 30
-
-# Default network: one NAT in ap-southeast-1a, no NAT subnet in 1b.
-# Override the subnets map to relocate NAT; define nat in exactly one AZ.
+# Leave unset during bootstrap. After registering the callback in Cognito,
+# set these non-secret values, push both images, and increase desired_count to 1.
+# oidc = {
+#   issuer_url      = "https://cognito-idp.us-east-1.amazonaws.com/us-east-1_ReplaceMe"
+#   client_id       = "replacewithappclientid"
+#   secret_arn      = "arn:aws:secretsmanager:us-east-1:123456789012:secret:sherri-oidc-AbCdEf"
+#   proxy_image_tag = "proxy-REPLACE_WITH_RELEASE"
+# }
